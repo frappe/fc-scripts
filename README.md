@@ -11,6 +11,7 @@ Helper scripts to be run on Frappe Cloud sites
 - Find app-side document save hooks that make saving slow [find-doc-save-hooks.sh](./find-doc-save-hooks.sh)
 - Find JS/CSS/icon bundles custom apps inject into every page load [find-asset-include-hooks.sh](./find-asset-include-hooks.sh)
 - Find client-side form hooks that make forms slow to load or save [find-form-js-hooks.sh](./find-form-js-hooks.sh)
+- Verify a bare-metal host and its BMC before Atlas registration [atlas-host-verification](./atlas-host-verification/)
 
 ---
 
