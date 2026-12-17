@@ -9,8 +9,10 @@ At the prompt, give the ComputerSystem URL, e.g. https://<bmc>/redfish/v1/System
 A bare address also works: the script then finds the system in /redfish/v1/Systems.
 
 Sections (numbered like the checklist; the rest are in verify_metal_host.py):
-  6 bios  BIOS attributes match the expected values (current, and pending in Bios/SD)
-  8 bmc   Redfish login works with the credentials; BMC clock vs network time (SNTP).
+  6 bios  BIOS attributes match the expected values (current, and pending in Bios/SD);
+          8 memory modules run at 2667 MT/s
+  8 bmc   Redfish login works with the credentials, and the account role is readable and
+          Administrator; BMC clock vs network time (SNTP).
           verify_metal_host.py checks the host clock against the same network time, so
           the two results together compare the BMC clock with the host clock.
 
@@ -42,6 +44,8 @@ BIOS_EXPECTED = {
     "Q00303_EfficiencyModeEn": "Auto",
     "Q00304_Memory_Speed": "Auto",
 }
+MEMORY_MODULES = 8  # populated DIMMs
+MEMORY_SPEED_MTS = 2667  # speed each module must run at (Redfish OperatingSpeedMhz)
 
 
 # ---------------------------------------------------------------- reporting
@@ -193,6 +197,26 @@ def check_bios(r: Report, rf: Redfish) -> None:
             r.fail(f"{key} = {have}; {want} is pending in Bios/SD and needs a reboot")
         else:
             r.fail(f"{key} = {have}, want {want}")
+    check_memory(r, rf)
+
+
+def check_memory(r: Report, rf: Redfish) -> None:
+    """The real memory speed. The BIOS setting alone can differ from what the modules run at."""
+    try:
+        links = [m["@odata.id"] for m in rf.get(f"{rf.system}/Memory").get("Members", [])]
+        modules = [rf.get(link) for link in links]
+    except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+        r.fail(f"cannot read {rf.system}/Memory: {e}")
+        return
+    present = [m for m in modules if (m.get("Status") or {}).get("State") != "Absent" and (m.get("CapacityMiB") or 0) > 0]
+    r.check(len(present) == MEMORY_MODULES, f"{len(present)} memory modules present",
+            f"{len(present)} memory modules present, want {MEMORY_MODULES}")
+    if not present:
+        return
+    off = [m for m in present if m.get("OperatingSpeedMhz") != MEMORY_SPEED_MTS]
+    r.check(not off, f"all modules run at {MEMORY_SPEED_MTS} MT/s",
+            f"{len(off)} of {len(present)} modules do not run at {MEMORY_SPEED_MTS} MT/s: "
+            + ", ".join(f"{m.get('DeviceLocator') or m.get('Id')}={m.get('OperatingSpeedMhz')}" for m in off))
 
 
 # ---------------------------------------------------------------- 8. bmc
@@ -247,9 +271,12 @@ def check_bmc(r: Report, args, rf: Redfish) -> None:
                    f"Redfish login to {rf.base} as {rf.user} failed: {err}"):
         return
     role = rf.role()
-    if role is not None and role != "Administrator":
+    if role is None:
+        r.warn(f"cannot read the role of {rf.user} from AccountService. Confirm that it can open an "
+               "ADMINISTRATOR session, over Redfish and over IPMI")
+    elif role != "Administrator":
         r.warn(f"{rf.user} has role {role}: changing BIOS settings needs Administrator")
-    elif role:
+    else:
         r.info(f"{rf.user} has role {role}")
 
     try:
@@ -306,7 +333,7 @@ def main() -> int:
     print(f"{rf.base}{rf.given_system or ''}  {datetime.now(timezone.utc).isoformat(timespec='seconds')}")
 
     plan = {
-        "bios": (6, "BIOS attributes (Redfish)", lambda: check_bios(r, rf)),
+        "bios": (6, "BIOS attributes and memory speed (Redfish)", lambda: check_bios(r, rf)),
         "bmc": (8, "BMC credentials and clock (Redfish)", lambda: check_bmc(r, args, rf)),
     }
     for name in ("bios", "bmc"):

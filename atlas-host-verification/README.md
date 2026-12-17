@@ -16,7 +16,7 @@ scp verify_metal_host.py root@<host>:
 ssh root@<host> ./verify_metal_host.py
 ```
 
-1. **Public:** a global IPv4 address on an interface that is up. Shows the link speed (the sum of the members for a bond) and pings the default gateways.
+1. **Public:** a global IPv4 address on an interface that is up. Shows the link speed (the sum of the members for a bond) and pings the default gateways. Each bond member must link at 25G, and its NIC must run at its full PCIe width and speed (`current_link_width` and `current_link_speed` in sysfs match the `max_*` values). A NIC that trained at x8 in an x16 slot still shows 25G but drops packets under load.
 2. **Private:** an interface that is up and holds an address in `10.51.0.0/19`. Shows the address, the MTU and the link speed. Jumbo frames must cross the switch: the script sends a ping of MTU − 28 bytes with DF set to a peer host. The private VLAN has no gateway, so the script picks the peer as follows:
    1. up to 5 IPv4 neighbors from `ip neigh` on the interface
    2. if none of them answers, the IPv6 all-nodes address `ff02::1%<iface>`, which every Linux host on the VLAN answers
@@ -29,7 +29,7 @@ ssh root@<host> ./verify_metal_host.py
    - default routes with MTU 1500: IPv4 through the HSRP gateway of the `/26` (`.1`, `.65`, `.129`, `.193`), IPv6 through `2401:1360:1::1` on-link
    - `bond0.2`: VLAN 2, MTU 9000, one address in `10.51.0.0/19`
 4. **RAID:** a RAID 1 array that is not degraded, holding a partition (or the whole array) that is larger than 6 TiB, has no file system or signature, and is not mounted. These are the same rules Atlas uses to pick the storage pool device. To create one: `sgdisk --new=4:0:0 --change-name=4:atlas-pool /dev/md0 && partprobe /dev/md0`.
-5. **OS:** the running kernel is `7.0.0-48`, and the OS is Ubuntu 26.04.1. The host clock is within 1 s of network time, measured with SNTP against `pool.ntp.org`.
+5. **OS:** the running kernel is `7.0.0-48`, and the OS is Ubuntu 26.04.1. The host clock is within 1 s of network time, measured with SNTP against `pool.ntp.org`. The host has a TPM 2.0 (`/sys/class/tpm/tpm0/tpm_version_major` is `2`), which disk encryption uses to unlock at boot. The script reads sysfs because `systemd-creds has-tpm2` fails on a new host until `libtss2` is installed.
 7. **SMT:** `smt/control` is `on` and `smt/active` is `1`.
 
 Options: `--private-ip`, `--private-peer IP`, `--iperf-public HOST` and `--iperf-private HOST` (measured throughput, needs `iperf3 -s` on the other end), `--max-host-offset`, `--ntp-server`, `--only`, `--skip`.
@@ -50,8 +50,8 @@ Give the ComputerSystem URL at the prompt, for example `https://<bmc>/redfish/v1
    - `Q00303_EfficiencyModeEn = Auto`
    - `Q00304_Memory_Speed = Auto`
 
-   A value that is only pending is reported as "needs a reboot".
-8. **BMC:** the Redfish login works, and the account's role is shown (a BIOS change needs Administrator). The BMC clock is within 30 s of network time. The script also shows the BMC NTP setting.
+   A value that is only pending is reported as "needs a reboot". The script also reads `OperatingSpeedMhz` from each module in `Systems/<id>/Memory`: 8 modules must be present, and all must run at 2667 MT/s. The BIOS memory setting alone can differ from the real speed.
+8. **BMC:** the Redfish login works, and the account's role is shown (a BIOS change needs Administrator). If the role cannot be read, the script gives a WARN: confirm that the account can open an ADMINISTRATOR session, over Redfish and over IPMI. The BMC clock is within 30 s of network time. The script also shows the BMC NTP setting.
 
 The script logs in only once, because BMCs lock an account after repeated failures. Read the host clock result from `verify_metal_host.py` together with the BMC result: both use the same network time, so together they compare the BMC clock with the host clock.
 

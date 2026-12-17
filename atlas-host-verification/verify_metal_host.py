@@ -4,12 +4,13 @@
     ssh root@<host> ./verify_metal_host.py
 
 Sections (numbered like the checklist; 6 and 8 are in verify_metal_bmc.py):
-  1 public   public interface with a public address, link speed
+  1 public   public interface with a public address, link speed; each bond member links at
+             25G and its NIC runs at full PCIe width and speed
   2 private  private interface with an address in 10.51.0.0/19, link speed, jumbo frames
              reach a peer host (ping of MTU size with DF set)
   3 netplan  netplan config and live state follow the metal-bom rules
   4 raid     a free, unformatted partition (or array) on RAID 1, larger than 6 TiB
-  5 os       running kernel 7.0.0-48, Ubuntu 26.04.1, host clock vs network time (SNTP)
+  5 os       running kernel 7.0.0-48, Ubuntu 26.04.1, host clock vs network time (SNTP), TPM 2.0
   7 smt      SMT is enabled
 
 Exit code: 0 = no FAIL (WARN allowed), 1 = at least one FAIL, 2 = usage error.
@@ -46,6 +47,7 @@ BOND = "bond0"
 BOND_MEMBERS = 2
 BOND_PARAMS = {"mode": "802.3ad", "lacp-rate": "fast", "transmit-hash-policy": "layer3+4"}
 JUMBO_MTU = 9000
+BOND_MEMBER_SPEED_MBPS = 25000  # each bond member must link at 25G
 DEFAULT_ROUTE_MTU = 1500
 NAMESERVERS = ["8.8.8.8", "8.8.4.4"]
 PUBLIC_V4_PREFIXLEN = 26  # gateway = HSRP address = first host of the /26 (.1 .65 .129 .193)
@@ -238,6 +240,43 @@ def check_public(r: Report, args) -> None:
             r.warn(f"{flag} default gateway {gw or '(none)'} does not answer ping")
     if args.iperf_public:
         iperf(args.iperf_public, str(v4[0][1].ip), r)
+
+
+def pcie_gts(value: str) -> float:
+    """Parse a PCIe link speed such as "16.0 GT/s PCIe". Return 0 when unknown."""
+    m = re.match(r"\s*([\d.]+)", value)
+    return float(m.group(1)) if m else 0.0
+
+
+def check_bond_members(r: Report, root: Path = Path("/sys")) -> None:
+    """Each bond member links at the expected speed, and its NIC uses its full PCIe link.
+
+    A NIC in a slot that trained at fewer lanes still shows a normal port speed but drops
+    packets under load, so the port speed alone does not catch it.
+    """
+    net = root / "class/net"
+    members = read(net / BOND / "bonding/slaves").split()
+    if not r.check(bool(members), "", f"{BOND} has no members, so link speed and PCIe are not checked"):
+        return
+    for nic in members:
+        try:
+            mbps = int(read(net / nic / "speed", "-1"))
+        except ValueError:
+            mbps = -1
+        shown = fmt_speed(mbps) if mbps > 0 else "unknown"
+        r.check(mbps == BOND_MEMBER_SPEED_MBPS, f"{nic} links at {shown}",
+                f"{nic} links at {shown}, want {fmt_speed(BOND_MEMBER_SPEED_MBPS)}")
+        dev = net / nic / "device"
+        link = {k: read(dev / k) for k in ("current_link_width", "max_link_width", "current_link_speed", "max_link_speed")}
+        if not all(link.values()) or not link["current_link_width"].isdigit() or not link["max_link_width"].isdigit():
+            r.warn(f"{nic}: PCIe link width or speed not readable in {dev}")
+            continue
+        cur_w, max_w = int(link["current_link_width"]), int(link["max_link_width"])
+        cur_s, max_s = (link[k].removesuffix(" PCIe") for k in ("current_link_speed", "max_link_speed"))
+        r.check(cur_w >= max_w and pcie_gts(cur_s) >= pcie_gts(max_s),
+                f"{nic} PCIe x{cur_w} at {cur_s} (the NIC supports x{max_w} at {max_s})",
+                f"{nic} PCIe link is degraded: x{cur_w} at {cur_s}, the NIC supports x{max_w} at {max_s}. "
+                "Reseat the card or move it to a full-width slot")
 
 
 # ---------------------------------------------------------------- 2. private
@@ -488,6 +527,7 @@ def check_os(r: Report, args) -> None:
     r.check(osr.get("ID") == OS_ID and osr.get("VERSION_ID") == OS_VERSION_ID and point,
             f"OS {pretty}", f"OS {pretty}, want Ubuntu {OS_POINT_RELEASE}")
     check_host_clock(r, args)
+    check_tpm(r)
 
 
 NTP_EPOCH_OFFSET = 2208988800  # seconds from 1900-01-01 (NTP epoch) to 1970-01-01
@@ -533,6 +573,14 @@ def sntp_offset(server: str, tries: int = 4, timeout: float = 2.0) -> tuple[floa
         if best is not None:
             return best[0], best[1], tried[-1]
     raise OSError(f"no valid reply from {server} ({', '.join(tried)}), {tries} tries each")
+
+
+def check_tpm(r: Report, root: Path = Path("/sys")) -> None:
+    """Disk encryption unlocks with the TPM at boot. Read sysfs: `systemd-creds has-tpm2` fails on a
+    new host until libtss2 is installed, and Atlas installs that later."""
+    major = read(root / "class/tpm/tpm0/tpm_version_major")
+    r.check(major == "2", "TPM 2.0 present (tpm0)",
+            f"no TPM 2.0: tpm0 is {'version ' + major if major else 'absent'}. Disk encryption needs it to unlock at boot")
 
 
 def check_host_clock(r: Report, args) -> None:
@@ -587,11 +635,11 @@ def main() -> int:
         r.warn("not root: netplan and blkid checks need root")
 
     plan = {
-        "public": (1, "Public interface", lambda: check_public(r, args)),
+        "public": (1, "Public interface and bond members", lambda: (check_public(r, args), check_bond_members(r))),
         "private": (2, "Private interface", lambda: check_private(r, args)),
         "netplan": (3, "Netplan (metal-bom rules)", lambda: check_netplan(r, args)),
         "raid": (4, "Free RAID 1 storage > 6 TiB", lambda: check_raid(r, args)),
-        "os": (5, "Kernel, OS and host clock", lambda: check_os(r, args)),
+        "os": (5, "Kernel, OS, host clock and TPM", lambda: check_os(r, args)),
         "smt": (7, "SMT", lambda: check_smt(r, args)),
     }
     for name in SECTIONS:
