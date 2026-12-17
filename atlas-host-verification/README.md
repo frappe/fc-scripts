@@ -70,7 +70,3 @@ AMI BMCs can refuse the PATCH without `If-Match` (HTTP 428). After the PATCH, th
 
 - The IPv6 `::N` rule takes N from the hostname with `HOSTNAME_RE` (default `metal-bom-(\d+)`) and compares the address as text, so host 10 must use `::10`. Hosts whose names do not match skip this rule.
 - `ethernets` must list only the two bond members. Unused NICs listed there count as a FAIL.
-
-## Tools
-
-`tools/find-private-gw.sh [iface]` looks for a router on the private VLAN. It is read-only: it shows the routes, pings the all-routers addresses and likely gateway addresses in the interface subnet, lists HSRP and VRRP MAC addresses in the neighbor table, and prints LLDP data. If it finds no router, the VLAN is plain layer 2 between the hosts. That is the case on metal-bom, which is why section 2 pings peer hosts and not a gateway.
