@@ -24,7 +24,8 @@ ssh root@<host> ./verify_metal_host.py
    A peer that answers a small ping but not the jumbo ping is a FAIL: the path drops jumbo frames. If no peer answers, the script gives a WARN. Use `--private-peer <ip>` to choose the peer yourself.
 3. **Netplan:** `netplan get` follows the metal-bom template, and the live state matches it:
    - `bond0`: 802.3ad, `lacp-rate: fast`, `layer3+4`, MTU 9000, two members
-   - one `/26` IPv4 address, and an IPv6 address in `2401:1360:1:1::/64` whose `::N` matches the hostname `metal-bom-N`
+   - the hostname has the form `metal-<region>-<n>`, for example `metal-bom-8`
+   - one `/26` IPv4 address, and one IPv6 address in `2401:1360:1:1::/64` that ends in `::<n>` from the hostname
    - DNS `8.8.8.8` and `8.8.4.4`
    - default routes with MTU 1500: IPv4 through the HSRP gateway of the `/26` (`.1`, `.65`, `.129`, `.193`), IPv6 through `2401:1360:1::1` on-link
    - `bond0.2`: VLAN 2, MTU 9000, one address in `10.51.0.0/19`
@@ -68,5 +69,5 @@ AMI BMCs can refuse the PATCH without `If-Match` (HTTP 428). After the PATCH, th
 
 ## Assumptions
 
-- The IPv6 `::N` rule takes N from the hostname with `HOSTNAME_RE` (default `metal-bom-(\d+)`) and compares the address as text, so host 10 must use `::10`. Hosts whose names do not match skip this rule.
+- The IPv6 rule takes n from the hostname with `HOSTNAME_RE` (default `metal-([a-z]+)-(\d+)`) and compares the address as text, so `metal-bom-10` must use `::10`. The rule is never skipped: a hostname that does not match fails both the hostname check and the IPv6 check.
 - `ethernets` must list only the two bond members. Unused NICs listed there count as a FAIL.

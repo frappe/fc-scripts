@@ -8,7 +8,8 @@ Sections (numbered like the checklist; 6 and 8 are in verify_metal_bmc.py):
              25G and its NIC runs at full PCIe width and speed
   2 private  private interface with an address in 10.51.0.0/19, link speed, jumbo frames
              reach a peer host (ping of MTU size with DF set)
-  3 netplan  netplan config and live state follow the metal-bom rules
+  3 netplan  netplan config and live state follow the metal-bom rules; hostname is
+             metal-<region>-<n> and the IPv6 address is <prefix>::n
   4 raid     a free, unformatted partition (or array) on RAID 1, larger than 6 TiB
   5 os       running kernel 7.0.0-48, Ubuntu 26.04.1, host clock vs network time (SNTP), TPM 2.0
   7 smt      SMT is enabled
@@ -42,7 +43,7 @@ OS_ID, OS_VERSION_ID, OS_POINT_RELEASE = "ubuntu", "26.04", "26.04.1"
 MIN_FREE_BYTES = 6 * 2**40  # "more than 6 TiB"
 
 # Netplan rules
-HOSTNAME_RE = re.compile(r"metal-bom-(\d+)")  # host N gets IPv6 ::N
+HOSTNAME_RE = re.compile(r"metal-([a-z]+)-(\d+)")  # metal-<region>-<n>; host n gets IPv6 <prefix>::n
 BOND = "bond0"
 BOND_MEMBERS = 2
 BOND_PARAMS = {"mode": "802.3ad", "lacp-rate": "fast", "transmit-hash-policy": "layer3+4"}
@@ -350,15 +351,19 @@ def validate_netplan(cfg: dict, hostname: str) -> list[tuple[bool | None, str]]:
         chk(a.ip.is_global, f"{a} is public")
         chk(a.network.prefixlen == PUBLIC_V4_PREFIXLEN, f"{a} uses /{PUBLIC_V4_PREFIXLEN}")
         v4_gw = a.network.network_address + 1  # HSRP gateway of the /26
+    m = HOSTNAME_RE.fullmatch(hostname)
+    chk(m, f"hostname {hostname!r} has the form metal-<region>-<n>" if m
+        else f"hostname {hostname!r} is not of the form metal-<region>-<n>")
     if chk(len(v6) == 1, f"{BOND} has exactly one IPv6 address (found {[str(a) for a in v6]})"):
         a = v6[0]
         chk(a.ip in PUBLIC_V6_NET and a.network.prefixlen == 64, f"{a} is in {PUBLIC_V6_NET}")
-        m = HOSTNAME_RE.fullmatch(hostname)
         if m:
-            chk(a.ip.compressed == f"{PUBLIC_V6_NET.network_address.compressed}{m.group(1)}",
-                f"{a.ip} matches hostname {hostname} (::{m.group(1)})")
-        else:
-            res.append((None, f"hostname {hostname!r} does not match {HOSTNAME_RE.pattern}, so the ::N rule is not checked"))
+            want = f"{PUBLIC_V6_NET.network_address.compressed}{m.group(2)}"
+            ok = a.ip.compressed == want
+            chk(ok, f"{a.ip} matches hostname {hostname}" if ok
+                else f"{a.ip} does not match hostname {hostname}: want {want}")
+        else:  # never skip: without n from the hostname the address cannot be confirmed
+            chk(False, f"{a.ip} cannot be matched to hostname {hostname!r}: it is not metal-<region>-<n>")
 
     ns = bond.get("nameservers") or {}
     chk([str(x) for x in ns.get("addresses") or []] == NAMESERVERS, f"nameservers {NAMESERVERS} (found {ns.get('addresses')})")
